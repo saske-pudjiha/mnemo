@@ -1,29 +1,35 @@
+import { buildSimulationEvents, type EventLogItem } from "../simulation/eventLog";
+import { downloadDiagramJson, readDiagramJsonFile } from "../utils/diagramFile";
+import { Stage, Layer, Rect, Text, Group, Line, Circle } from "react-konva";
+import { simulateDiagramStep } from "../simulation/simulator";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Stage, Layer, Rect, Text, Group, Line, Circle } from "react-konva";
-import Konva from "konva";
-import { api } from "../api";
-import { clearToken } from "../auth";
 import type { KonvaEventObject } from "konva/lib/Node";
+import { clearToken } from "../auth";
+import { api } from "../api";
+import Konva from "konva";
 import React from "react";
 
-/** -------------------------
- *  Типы данных схемы
- *  ------------------------- */
+type NodeKind = "equipment" | "pump" | "valve" | "tank" | "label";
+type NodeStatus = "normal" | "warning" | "alarm";
 
 type NodeItem = {
   id: string;
+  kind: NodeKind;
+  status: NodeStatus;
   x: number;
   y: number;
   width: number;
   height: number;
   name: string;
   tag?: string;
+  currentValue?: string;
+  unit?: string;
 };
 
 type PipeItem = {
   id: string;
-  points: number[]; // [x1,y1,x2,y2,...]
+  points: number[];
   strokeWidth: number;
   dashed?: boolean;
 };
@@ -42,20 +48,105 @@ type Diagram = {
   updated_at: string;
 };
 
-/** -------------------------
- *  Guards / utils
- *  ------------------------- */
+function isNodeKind(v: unknown): v is NodeKind {
+  return (
+    v === "equipment" ||
+    v === "pump" ||
+    v === "valve" ||
+    v === "tank" ||
+    v === "label"
+  );
+}
 
-function isDiagramData(value: unknown): value is DiagramData {
-  if (typeof value !== "object" || value === null) return false;
-  const v = value as { meta?: unknown; nodes?: unknown; pipes?: unknown };
+function isNodeStatus(v: unknown): v is NodeStatus {
+  return v === "normal" || v === "warning" || v === "alarm";
+}
 
-  const metaOk =
+function normalizeNode(raw: unknown): NodeItem | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const n = raw as Partial<NodeItem>;
+
+  if (
+    typeof n.id !== "string" ||
+    typeof n.x !== "number" ||
+    typeof n.y !== "number" ||
+    typeof n.width !== "number" ||
+    typeof n.height !== "number" ||
+    typeof n.name !== "string"
+  ) {
+    return null;
+  }
+
+  return {
+    id: n.id,
+    x: n.x,
+    y: n.y,
+    width: n.width,
+    height: n.height,
+    name: n.name,
+    tag: typeof n.tag === "string" ? n.tag : "",
+    kind: isNodeKind(n.kind) ? n.kind : "equipment",
+    status: isNodeStatus(n.status) ? n.status : "normal",
+    currentValue: typeof n.currentValue === "string" ? n.currentValue : "",
+    unit: typeof n.unit === "string" ? n.unit : "",
+  };
+}
+
+function normalizePipe(raw: unknown): PipeItem | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const p = raw as Partial<PipeItem>;
+
+  if (
+    typeof p.id !== "string" ||
+    !Array.isArray(p.points) ||
+    typeof p.strokeWidth !== "number"
+  ) {
+    return null;
+  }
+
+  const pointsOk = p.points.every((v) => typeof v === "number");
+  if (!pointsOk) return null;
+
+  return {
+    id: p.id,
+    points: p.points,
+    strokeWidth: p.strokeWidth,
+    dashed: !!p.dashed,
+  };
+}
+
+function normalizeDiagramData(value: unknown): DiagramData {
+  if (typeof value !== "object" || value === null) {
+    return { meta: { version: 1 }, nodes: [], pipes: [] };
+  }
+
+  const v = value as {
+    meta?: unknown;
+    nodes?: unknown;
+    pipes?: unknown;
+  };
+
+  const version =
     typeof v.meta === "object" &&
     v.meta !== null &&
-    "version" in (v.meta as object);
+    "version" in (v.meta as object) &&
+    typeof (v.meta as { version?: unknown }).version === "number"
+      ? (v.meta as { version: number }).version
+      : 1;
 
-  return metaOk && Array.isArray(v.nodes) && Array.isArray(v.pipes);
+  const nodes = Array.isArray(v.nodes)
+    ? v.nodes.map(normalizeNode).filter((n): n is NodeItem => n !== null)
+    : [];
+
+  const pipes = Array.isArray(v.pipes)
+    ? v.pipes.map(normalizePipe).filter((p): p is PipeItem => p !== null)
+    : [];
+
+  return {
+    meta: { version },
+    nodes,
+    pipes,
+  };
 }
 
 function makeId() {
@@ -67,24 +158,75 @@ function makeId() {
   return "id_" + Math.random().toString(16).slice(2);
 }
 
+function getStatusColors(status: NodeStatus) {
+  if (status === "alarm") {
+    return {
+      stroke: "#b91c1c",
+      fill: "#fee2e2",
+      indicator: "#ef4444",
+    };
+  }
+
+  if (status === "warning") {
+    return {
+      stroke: "#b45309",
+      fill: "#fef3c7",
+      indicator: "#f59e0b",
+    };
+  }
+
+  return {
+    stroke: "#374151",
+    fill: "#f9fafb",
+    indicator: "#22c55e",
+  };
+}
+
+function getKindLabel(kind: NodeKind) {
+  switch (kind) {
+    case "equipment":
+      return "Оборудование";
+    case "pump":
+      return "Насос";
+    case "valve":
+      return "Клапан";
+    case "tank":
+      return "Ёмкость";
+    case "label":
+      return "Текст";
+  }
+}
+
 export default function Editor() {
   const navigate = useNavigate();
   const { id } = useParams();
 
-  /** -------------------------
-   *  Настройки
-   *  ------------------------- */
-  const STAGE_W = 1400;
-  const STAGE_H = 800;
+  const LEFT_PANEL_W = 220;
+  const RIGHT_PANEL_W = 420;
 
-  const WORLD_W = 3000;
-  const WORLD_H = 2000;
+  const [viewport, setViewport] = useState({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  });
 
+  useEffect(() => {
+    function onResize() {
+      setViewport({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
+    }
+
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const STAGE_W = Math.max(500, viewport.width - LEFT_PANEL_W - RIGHT_PANEL_W - 80);
+  const STAGE_H = Math.max(500, viewport.height - 110);
+
+  const WORLD_W = 6000;
+  const WORLD_H = 4000;
   const GRID = 40;
-
-  /** -------------------------
-   *  State
-   *  ------------------------- */
 
   const [diagram, setDiagram] = useState<Diagram | null>(null);
 
@@ -94,33 +236,26 @@ export default function Editor() {
     pipes: [],
   });
 
-  // режимы
   const [tool, setTool] = useState<"select" | "pipe">("select");
-
-  // выделение нод (мульти)
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-
-  // выделение трубы
-  const [selectedPipeId, setSelectedPipeId] = useState<string | null>(null);
-
-  // выделенная вершина трубы (для перетаскивания точки)
+  const [selectedPipeIds, setSelectedPipeIds] = useState<string[]>([]);
   const [selectedPipeVertex, setSelectedPipeVertex] = useState<{
     pipeId: string;
-    index: number; // индекс X в points (0,2,4..)
+    index: number;
   } | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
+  const [isSimulating, setIsSimulating] = useState(false);
+  const [eventLog, setEventLog] = useState<EventLogItem[]>([]);
   const [clipboard, setClipboard] = useState<NodeItem | null>(null);
 
-  // zoom / pan
   const stageRef = useRef<Konva.Stage | null>(null);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
   const [stageScale, setStageScale] = useState(1);
   const [stagePos, setStagePos] = useState({ x: 0, y: 0 });
 
-  // рамка выделения (только для нод)
   const [isSelecting, setIsSelecting] = useState(false);
   const [selectStart, setSelectStart] = useState<{ x: number; y: number } | null>(
     null
@@ -132,28 +267,22 @@ export default function Editor() {
     height: number;
   } | null>(null);
 
-  // refs для группового перетаскивания нод
   const dragStartPositionsRef = useRef<Record<string, { x: number; y: number }>>(
     {}
   );
+  const pipeDragGroupStartRef = useRef<Record<string, number[]>>({});
   const dragStartPointerRef = useRef<{ x: number; y: number } | null>(null);
   const isGroupDragRef = useRef(false);
 
-  // --- Pipe drawing state
   const [isDrawingPipe, setIsDrawingPipe] = useState(false);
   const [draftPipePoints, setDraftPipePoints] = useState<number[] | null>(null);
-  const [mouseWorld, setMouseWorld] = useState<{ x: number; y: number } | null>(
-    null
-  );
 
-  // drag whole pipe state
   const pipeDragStartRef = useRef<{
     pipeId: string;
     startPoints: number[];
     startPointer: { x: number; y: number };
   } | null>(null);
 
-  // drag vertex state
   const pipeVertexDragRef = useRef<{
     pipeId: string;
     index: number;
@@ -161,23 +290,26 @@ export default function Editor() {
     startPointer: { x: number; y: number };
   } | null>(null);
 
-  /** -------------------------
-   *  Derived
-   *  ------------------------- */
-
   const selectedNode = useMemo(() => {
     const first = selectedIds[0];
     return data.nodes.find((n) => n.id === first) ?? null;
   }, [data.nodes, selectedIds]);
 
-  const selectedPipe = useMemo(() => {
-    if (!selectedPipeId) return null;
-    return data.pipes.find((p) => p.id === selectedPipeId) ?? null;
-  }, [data.pipes, selectedPipeId]);
+  const selectedNodeId = selectedIds.length > 0 ? selectedIds[0] : null;
 
-  /** -------------------------
-   *  World pointer + snapping
-   *  ------------------------- */
+  const selectedPipe = useMemo(() => {
+    const first = selectedPipeIds[0];
+    if (!first) return null;
+    return data.pipes.find((p) => p.id === first) ?? null;
+  }, [data.pipes, selectedPipeIds]);
+
+  const visibleEventLog = useMemo(() => {
+    if (selectedPipeIds.length > 0) return [];
+    if (selectedNodeId) {
+      return eventLog.filter((item) => item.nodeId === selectedNodeId);
+    }
+    return eventLog;
+  }, [eventLog, selectedNodeId, selectedPipeIds]);
 
   function getWorldPointer() {
     const stage = stageRef.current;
@@ -186,9 +318,12 @@ export default function Editor() {
     const p = stage.getPointerPosition();
     if (!p) return null;
 
+    const currentScale = stage.scaleX() || 1;
+    const currentPos = stage.position();
+
     return {
-      x: (p.x - stagePos.x) / stageScale,
-      y: (p.y - stagePos.y) / stageScale,
+      x: (p.x - currentPos.x) / currentScale,
+      y: (p.y - currentPos.y) / currentScale,
     };
   }
 
@@ -200,17 +335,12 @@ export default function Editor() {
     return { x: snap(p.x), y: snap(p.y) };
   }
 
-  // В SCADA чаще любят ортогональные линии: под 90°
   function orthoFromLast(last: { x: number; y: number }, cur: { x: number; y: number }) {
     const dx = Math.abs(cur.x - last.x);
     const dy = Math.abs(cur.y - last.y);
-    if (dx >= dy) return { x: cur.x, y: last.y }; // горизонталь
-    return { x: last.x, y: cur.y }; // вертикаль
+    if (dx >= dy) return { x: cur.x, y: last.y };
+    return { x: last.x, y: cur.y };
   }
-
-  /** -------------------------
-   *  Load / Save
-   *  ------------------------- */
 
   useEffect(() => {
     if (!id) return;
@@ -227,20 +357,17 @@ export default function Editor() {
       const d: Diagram = response.data;
 
       setDiagram(d);
-
-      if (isDiagramData(d.data)) {
-        setData(d.data);
-      } else {
-        setData({ meta: { version: 1 }, nodes: [], pipes: [] });
-      }
+      setData(normalizeDiagramData(d.data));
 
       setSelectedIds([]);
-      setSelectedPipeId(null);
+      setSelectedPipeIds([]);
       setSelectedPipeVertex(null);
 
       setTool("select");
       setIsDrawingPipe(false);
       setDraftPipePoints(null);
+      setIsSimulating(false);
+      setEventLog([]);
     } catch (e: unknown) {
       if (typeof e === "object" && e !== null && "response" in e) {
         const err = e as { response?: { status?: number } };
@@ -265,7 +392,7 @@ export default function Editor() {
 
       await api.put(`/diagrams/${diagram.id}/`, {
         title: diagram.title,
-        data: data,
+        data,
       });
     } catch {
       setError("Не удалось сохранить схему.");
@@ -274,35 +401,159 @@ export default function Editor() {
     }
   }
 
-  /** -------------------------
-   *  Nodes CRUD
-   *  ------------------------- */
+  function exportDiagramToFile() {
+    try {
+      downloadDiagramJson({
+        title: diagram?.title,
+        data,
+      });
+    } catch {
+      setError("Не удалось экспортировать схему.");
+    }
+  }
 
-  function addEquipment() {
-    const newNode: NodeItem = {
+  async function handleImportDiagramFile(file: File) {
+    try {
+      const rawData = await readDiagramJsonFile(file);
+      const nextData = normalizeDiagramData(rawData);
+
+      setData(nextData);
+      setSelectedIds([]);
+      setSelectedPipeIds([]);
+      setSelectedPipeVertex(null);
+      setIsDrawingPipe(false);
+      setDraftPipePoints(null);
+      setIsSelecting(false);
+      setSelectRect(null);
+      setSelectStart(null);
+      setTool("select");
+      setIsSimulating(false);
+      setEventLog([]);
+      setError(null);
+    } catch {
+      setError("Не удалось импортировать файл. Проверь JSON.");
+    }
+  }
+
+  useEffect(() => {
+    if (!isSimulating) return;
+
+    const timer = window.setInterval(() => {
+      setData((prev) => {
+        const next = simulateDiagramStep(prev);
+        const events = buildSimulationEvents(prev.nodes, next.nodes);
+
+        if (events.length > 0) {
+          setEventLog((old) => [...events, ...old].slice(0, 50));
+        }
+
+        return next;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [isSimulating]);
+
+  function createNode(kind: NodeKind): NodeItem {
+    if (kind === "pump") {
+      return {
+        id: makeId(),
+        kind,
+        status: "normal",
+        x: 120,
+        y: 120,
+        width: 140,
+        height: 80,
+        name: "Насос",
+        tag: "P-101",
+        currentValue: "",
+        unit: "",
+      };
+    }
+
+    if (kind === "valve") {
+      return {
+        id: makeId(),
+        kind,
+        status: "normal",
+        x: 120,
+        y: 120,
+        width: 100,
+        height: 100,
+        name: "Клапан",
+        tag: "XV-101",
+        currentValue: "",
+        unit: "",
+      };
+    }
+
+    if (kind === "tank") {
+      return {
+        id: makeId(),
+        kind,
+        status: "normal",
+        x: 120,
+        y: 120,
+        width: 140,
+        height: 140,
+        name: "Ёмкость",
+        tag: "TK-101",
+        currentValue: "",
+        unit: "",
+      };
+    }
+
+    if (kind === "label") {
+      return {
+        id: makeId(),
+        kind,
+        status: "normal",
+        x: 120,
+        y: 120,
+        width: 220,
+        height: 60,
+        name: "Текстовая подпись",
+        tag: "",
+        currentValue: "",
+        unit: "",
+      };
+    }
+
+    return {
       id: makeId(),
+      kind: "equipment",
+      status: "normal",
       x: 100,
       y: 100,
       width: 160,
       height: 80,
       name: "Оборудование",
-      tag: "",
+      tag: "EQ-101",
+      currentValue: "",
+      unit: "",
     };
+  }
 
-    setData((prev) => ({ ...prev, nodes: [...prev.nodes, newNode] }));
+  function addNode(kind: NodeKind) {
+    const newNode = createNode(kind);
+
+    setData((prev) => ({
+      ...prev,
+      nodes: [...prev.nodes, newNode],
+    }));
+
     setSelectedIds([newNode.id]);
-    setSelectedPipeId(null);
+    setSelectedPipeIds([]);
     setSelectedPipeVertex(null);
   }
 
   function deleteSelected() {
-    // если выбрана вершина трубы — игнор, удаляем по selectedPipeId
-    if (selectedPipeId) {
+    if (selectedPipeIds.length > 0) {
       setData((prev) => ({
         ...prev,
-        pipes: prev.pipes.filter((p) => p.id !== selectedPipeId),
+        pipes: prev.pipes.filter((p) => !selectedPipeIds.includes(p.id)),
       }));
-      setSelectedPipeId(null);
+      setSelectedPipeIds([]);
       setSelectedPipeVertex(null);
       return;
     }
@@ -331,17 +582,49 @@ export default function Editor() {
 
     setData((prev) => ({ ...prev, nodes: [...prev.nodes, ...copies] }));
     setSelectedIds(copies.map((c) => c.id));
-    setSelectedPipeId(null);
+    setSelectedPipeIds([]);
     setSelectedPipeVertex(null);
   }
 
-  function updateSelectedField(field: "name" | "tag", value: string) {
+  function updateSelectedField(
+    field: "name" | "tag" | "currentValue" | "unit",
+    value: string
+  ) {
     const id0 = selectedIds[0];
     if (!id0) return;
 
     setData((prev) => ({
       ...prev,
       nodes: prev.nodes.map((n) => (n.id === id0 ? { ...n, [field]: value } : n)),
+    }));
+  }
+
+  function updateSelectedKind(kind: NodeKind) {
+    const id0 = selectedIds[0];
+    if (!id0) return;
+
+    setData((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        if (n.id !== id0) return n;
+
+        if (kind === "label") return { ...n, kind, width: 220, height: 60 };
+        if (kind === "valve") return { ...n, kind, width: 100, height: 100 };
+        if (kind === "tank") return { ...n, kind, width: 140, height: 140 };
+        if (kind === "pump") return { ...n, kind, width: 140, height: 80 };
+
+        return { ...n, kind, width: 160, height: 80 };
+      }),
+    }));
+  }
+
+  function updateSelectedStatus(status: NodeStatus) {
+    const id0 = selectedIds[0];
+    if (!id0) return;
+
+    setData((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => (n.id === id0 ? { ...n, status } : n)),
     }));
   }
 
@@ -378,19 +661,13 @@ export default function Editor() {
     }));
   }
 
-  /** -------------------------
-   *  Pipes helpers
-   *  ------------------------- */
-
   function commitDraftPipe() {
     if (!draftPipePoints || draftPipePoints.length < 4) {
-      // меньше 2 точек — не сохраняем
       setIsDrawingPipe(false);
       setDraftPipePoints(null);
       return;
     }
 
-    // убираем подряд одинаковые точки
     const cleaned: number[] = [];
     for (let i = 0; i < draftPipePoints.length; i += 2) {
       const x = draftPipePoints[i];
@@ -401,6 +678,7 @@ export default function Editor() {
         cleaned.push(x, y);
       }
     }
+
     if (cleaned.length < 4) {
       setIsDrawingPipe(false);
       setDraftPipePoints(null);
@@ -415,7 +693,7 @@ export default function Editor() {
     };
 
     setData((prev) => ({ ...prev, pipes: [...prev.pipes, newPipe] }));
-    setSelectedPipeId(newPipe.id);
+    setSelectedPipeIds([newPipe.id]);
     setSelectedPipeVertex(null);
 
     setIsDrawingPipe(false);
@@ -423,12 +701,11 @@ export default function Editor() {
   }
 
   function movePipeByDelta(pipeId: string, dx: number, dy: number, startPoints?: number[]) {
-    const base = startPoints;
     setData((prev) => ({
       ...prev,
       pipes: prev.pipes.map((p) => {
         if (p.id !== pipeId) return p;
-        const pts = base ?? p.points;
+        const pts = startPoints ?? p.points;
         const next = pts.map((v, i) => (i % 2 === 0 ? v + dx : v + dy));
         return { ...p, points: next };
       }),
@@ -454,24 +731,21 @@ export default function Editor() {
     }));
   }
 
-  /** -------------------------
-   *  Keyboard
-   *  ------------------------- */
-
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
-      const isTyping = tag === "input" || tag === "textarea";
+      const isTyping = tag === "input" || tag === "textarea" || tag === "select";
       if (isTyping) return;
 
       if (e.key === "Escape") {
-        // отмена рисования трубы
         if (isDrawingPipe) {
           setIsDrawingPipe(false);
           setDraftPipePoints(null);
         }
         setSelectedPipeVertex(null);
+        pipeDragStartRef.current = null;
+        pipeVertexDragRef.current = null;
         return;
       }
 
@@ -502,7 +776,7 @@ export default function Editor() {
           };
           setData((prev) => ({ ...prev, nodes: [...prev.nodes, pasted] }));
           setSelectedIds([pasted.id]);
-          setSelectedPipeId(null);
+          setSelectedPipeIds([]);
           setSelectedPipeVertex(null);
         }
         return;
@@ -511,12 +785,7 @@ export default function Editor() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedNode, clipboard, selectedIds, selectedPipeId, isDrawingPipe, draftPipePoints]);
-
-  /** -------------------------
-   *  Zoom
-   *  ------------------------- */
+  }, [selectedNode, clipboard, selectedIds, selectedPipeIds, isDrawingPipe, draftPipePoints]);
 
   function handleWheel(e: KonvaEventObject<WheelEvent>) {
     e.evt.preventDefault();
@@ -551,13 +820,9 @@ export default function Editor() {
     setStagePos(newPos);
   }
 
-  /** -------------------------
-   *  Mouse: pan / select box / pipe draw
-   *  ------------------------- */
-
   function handleMouseDown(e: KonvaEventObject<MouseEvent>) {
-    // pan — middle button
     if (e.evt.button === 1) {
+      e.evt.preventDefault();
       const stage = stageRef.current;
       if (!stage) return;
       stage.draggable(true);
@@ -570,14 +835,12 @@ export default function Editor() {
     const clickedOnEmpty = e.target === e.target.getStage();
     if (!clickedOnEmpty) return;
 
-    // кликаем в пустоту: снимаем выделения
     setSelectedPipeVertex(null);
 
     if (tool === "select") {
       setSelectedIds([]);
-      setSelectedPipeId(null);
+      setSelectedPipeIds([]);
 
-      // рамка выделения только для нод
       const wp0 = getWorldPointer();
       if (!wp0) return;
 
@@ -587,9 +850,8 @@ export default function Editor() {
       return;
     }
 
-    // tool === "pipe"
     setSelectedIds([]);
-    setSelectedPipeId(null);
+    setSelectedPipeIds([]);
 
     const wp = getWorldPointer();
     if (!wp) return;
@@ -597,25 +859,20 @@ export default function Editor() {
     const p = snapPoint(wp);
 
     if (!isDrawingPipe) {
-      // старт трубы: две одинаковые точки (чтобы была "последняя" для превью)
       setIsDrawingPipe(true);
       setDraftPipePoints([p.x, p.y, p.x, p.y]);
       return;
     }
 
-    // добавляем новую точку (ортогонально от последней фиксированной)
     setDraftPipePoints((prev) => {
       if (!prev || prev.length < 2) return [p.x, p.y, p.x, p.y];
 
       const lastFixed = { x: prev[prev.length - 4], y: prev[prev.length - 3] };
       const ortho = orthoFromLast(lastFixed, p);
 
-      // перед добавлением: обновим "текущую" (последнюю) на ортогональную
       const next = [...prev];
       next[next.length - 2] = ortho.x;
       next[next.length - 1] = ortho.y;
-
-      // и добавим новую "текущую" для превью (копию)
       next.push(ortho.x, ortho.y);
       return next;
     });
@@ -623,12 +880,27 @@ export default function Editor() {
 
   function handleMouseMove() {
     const wp = getWorldPointer();
-    if (wp) setMouseWorld(snapPoint(wp));
+    if (!wp) return;
 
-    // если тянем рамку выделения
+    const snapped = snapPoint(wp);
+
+    const vertexDrag = pipeVertexDragRef.current;
+    if (vertexDrag) {
+      const dx = snap(wp.x) - snap(vertexDrag.startPointer.x);
+      const dy = snap(wp.y) - snap(vertexDrag.startPointer.y);
+      movePipeVertex(vertexDrag.pipeId, vertexDrag.index, dx, dy, vertexDrag.startPoints);
+      return;
+    }
+
+    const pipeDrag = pipeDragStartRef.current;
+    if (pipeDrag) {
+      const dx = snap(wp.x) - snap(pipeDrag.startPointer.x);
+      const dy = snap(wp.y) - snap(pipeDrag.startPointer.y);
+      movePipeByDelta(pipeDrag.pipeId, dx, dy, pipeDrag.startPoints);
+      return;
+    }
+
     if (isSelecting && selectStart) {
-      if (!wp) return;
-
       const x = Math.min(selectStart.x, wp.x);
       const y = Math.min(selectStart.y, wp.y);
       const width = Math.abs(wp.x - selectStart.x);
@@ -638,17 +910,23 @@ export default function Editor() {
       return;
     }
 
-    // preview трубы: обновляем последнюю точку к мыши (ортогонально)
-    if (tool === "pipe" && isDrawingPipe && draftPipePoints && mouseWorld) {
-      const pts = draftPipePoints;
-      if (pts.length < 4) return;
+    if (tool === "pipe" && isDrawingPipe && draftPipePoints) {
+      if (draftPipePoints.length < 4) return;
 
-      const lastFixed = { x: pts[pts.length - 4], y: pts[pts.length - 3] };
-      const ortho = orthoFromLast(lastFixed, mouseWorld);
+      const lastFixed = {
+        x: draftPipePoints[draftPipePoints.length - 4],
+        y: draftPipePoints[draftPipePoints.length - 3],
+      };
+      const ortho = orthoFromLast(lastFixed, snapped);
 
-      if (ortho.x === pts[pts.length - 2] && ortho.y === pts[pts.length - 1]) return;
+      if (
+        ortho.x === draftPipePoints[draftPipePoints.length - 2] &&
+        ortho.y === draftPipePoints[draftPipePoints.length - 1]
+      ) {
+        return;
+      }
 
-      const next = [...pts];
+      const next = [...draftPipePoints];
       next[next.length - 2] = ortho.x;
       next[next.length - 1] = ortho.y;
       setDraftPipePoints(next);
@@ -660,16 +938,13 @@ export default function Editor() {
     if (!stage) return;
 
     stage.draggable(false);
-
-    // завершить drag pipe / vertex (если вдруг)
     pipeDragStartRef.current = null;
     pipeVertexDragRef.current = null;
 
-    // рамка выделения
     if (isSelecting && selectRect) {
       const r = selectRect;
 
-      const picked = data.nodes
+      const pickedNodes = data.nodes
         .filter((n) => {
           const nx1 = n.x;
           const ny1 = n.y;
@@ -685,7 +960,26 @@ export default function Editor() {
         })
         .map((n) => n.id);
 
-      setSelectedIds(picked);
+      const pickedPipes = data.pipes
+        .filter((p) => {
+          for (let i = 0; i < p.points.length; i += 2) {
+            const x = p.points[i];
+            const y = p.points[i + 1];
+            if (
+              x >= r.x &&
+              x <= r.x + r.width &&
+              y >= r.y &&
+              y <= r.y + r.height
+            ) {
+              return true;
+            }
+          }
+          return false;
+        })
+        .map((p) => p.id);
+
+      setSelectedIds(pickedNodes);
+      setSelectedPipeIds(pickedPipes);
     }
 
     setIsSelecting(false);
@@ -694,16 +988,11 @@ export default function Editor() {
   }
 
   function handleDblClick(e: KonvaEventObject<MouseEvent>) {
-    // double click завершает трубу
     if (tool === "pipe" && isDrawingPipe) {
       e.evt.preventDefault();
       commitDraftPipe();
     }
   }
-
-  /** -------------------------
-   *  Grid
-   *  ------------------------- */
 
   const gridLines = useMemo(() => {
     const lines: React.ReactNode[] = [];
@@ -733,38 +1022,320 @@ export default function Editor() {
     }
 
     return lines;
-  }, []);
+  }, [WORLD_W, WORLD_H]);
 
-  /** -------------------------
-   *  UI
-   *  ------------------------- */
+  function renderNodeShape(node: NodeItem, isSelected: boolean) {
+    const colors = getStatusColors(node.status);
+    const selectionStroke = isSelected ? "#2563eb" : colors.stroke;
+    const selectionStrokeWidth = isSelected ? 3 : 1.5;
+
+    const valueText =
+      node.currentValue && node.currentValue.trim() !== ""
+        ? `${node.currentValue}${node.unit ? " " + node.unit : ""}`
+        : "";
+
+    if (node.kind === "label") {
+      return (
+        <>
+          <Text
+            x={0}
+            y={0}
+            width={node.width}
+            height={node.height}
+            fontSize={20}
+            fontStyle="bold"
+            fill={selectionStroke}
+            text={node.name}
+          />
+          {node.tag && node.tag.trim() !== "" && (
+            <Text
+              x={0}
+              y={28}
+              width={node.width}
+              height={node.height}
+              fontSize={12}
+              fill="#6b7280"
+              text={node.tag}
+            />
+          )}
+        </>
+      );
+    }
+
+    if (node.kind === "pump") {
+      const midY = node.height / 2;
+      const bodyW = node.width - 28;
+
+      return (
+        <>
+          <Rect
+            x={0}
+            y={10}
+            width={bodyW}
+            height={node.height - 20}
+            cornerRadius={12}
+            fill={colors.fill}
+            stroke={selectionStroke}
+            strokeWidth={selectionStrokeWidth}
+          />
+          <Line
+            points={[bodyW, midY - 20, node.width, midY, bodyW, midY + 20]}
+            closed
+            fill={colors.fill}
+            stroke={selectionStroke}
+            strokeWidth={selectionStrokeWidth}
+          />
+          <Circle
+            x={14}
+            y={14}
+            radius={6}
+            fill={colors.indicator}
+            stroke="#111827"
+            strokeWidth={1}
+          />
+          <Text
+            x={12}
+            y={22}
+            width={bodyW - 24}
+            fontSize={14}
+            fontStyle="bold"
+            fill="#111827"
+            text={node.name}
+          />
+          {node.tag && (
+            <Text
+              x={12}
+              y={42}
+              width={bodyW - 24}
+              fontSize={12}
+              fill="#374151"
+              text={node.tag}
+            />
+          )}
+          {valueText && (
+            <Text
+              x={12}
+              y={58}
+              width={bodyW - 24}
+              fontSize={12}
+              fill="#1f2937"
+              text={valueText}
+            />
+          )}
+        </>
+      );
+    }
+
+    if (node.kind === "valve") {
+      const cx = node.width / 2;
+      const cy = node.height / 2;
+
+      return (
+        <>
+          <Line
+            points={[cx, 0, node.width, cy, cx, node.height, 0, cy]}
+            closed
+            fill={colors.fill}
+            stroke={selectionStroke}
+            strokeWidth={selectionStrokeWidth}
+          />
+          <Circle
+            x={12}
+            y={12}
+            radius={6}
+            fill={colors.indicator}
+            stroke="#111827"
+            strokeWidth={1}
+          />
+          <Text
+            x={10}
+            y={cy - 16}
+            width={node.width - 20}
+            align="center"
+            fontSize={12}
+            fontStyle="bold"
+            fill="#111827"
+            text={node.tag && node.tag.trim() !== "" ? node.tag : node.name}
+          />
+          {valueText && (
+            <Text
+              x={10}
+              y={cy + 4}
+              width={node.width - 20}
+              align="center"
+              fontSize={11}
+              fill="#374151"
+              text={valueText}
+            />
+          )}
+        </>
+      );
+    }
+
+    if (node.kind === "tank") {
+      return (
+        <>
+          <Rect
+            x={10}
+            y={10}
+            width={node.width - 20}
+            height={node.height - 20}
+            cornerRadius={20}
+            fill={colors.fill}
+            stroke={selectionStroke}
+            strokeWidth={selectionStrokeWidth}
+          />
+          <Circle
+            x={18}
+            y={18}
+            radius={6}
+            fill={colors.indicator}
+            stroke="#111827"
+            strokeWidth={1}
+          />
+          <Text
+            x={20}
+            y={24}
+            width={node.width - 40}
+            align="center"
+            fontSize={14}
+            fontStyle="bold"
+            fill="#111827"
+            text={node.name}
+          />
+          {node.tag && (
+            <Text
+              x={20}
+              y={46}
+              width={node.width - 40}
+              align="center"
+              fontSize={12}
+              fill="#374151"
+              text={node.tag}
+            />
+          )}
+          {valueText && (
+            <Text
+              x={20}
+              y={70}
+              width={node.width - 40}
+              align="center"
+              fontSize={12}
+              fill="#1f2937"
+              text={valueText}
+            />
+          )}
+        </>
+      );
+    }
+
+    return (
+      <>
+        <Rect
+          x={0}
+          y={0}
+          width={node.width}
+          height={node.height}
+          fill={colors.fill}
+          stroke={selectionStroke}
+          strokeWidth={selectionStrokeWidth}
+          cornerRadius={10}
+        />
+        <Circle
+          x={12}
+          y={12}
+          radius={6}
+          fill={colors.indicator}
+          stroke="#111827"
+          strokeWidth={1}
+        />
+        <Text
+          x={10}
+          y={10}
+          width={node.width - 20}
+          fontSize={14}
+          fontStyle="bold"
+          fill="#111827"
+          text={node.name}
+        />
+        {node.tag && node.tag.trim() !== "" && (
+          <Text
+            x={10}
+            y={30}
+            width={node.width - 20}
+            fontSize={12}
+            fill="#374151"
+            text={node.tag}
+          />
+        )}
+        {valueText && (
+          <Text
+            x={10}
+            y={48}
+            width={node.width - 20}
+            fontSize={12}
+            fill="#1f2937"
+            text={valueText}
+          />
+        )}
+      </>
+    );
+  }
 
   return (
-    <div style={{ padding: 16 }}>
-      <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+    <div
+      style={{
+        width: "100vw",
+        height: "100vh",
+        display: "flex",
+        flexDirection: "column",
+        padding: 16,
+        boxSizing: "border-box",
+        overflow: "hidden",
+      }}
+    >
+      <input
+        ref={importFileRef}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: "none" }}
+        onChange={async (e: React.ChangeEvent<HTMLInputElement>) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            await handleImportDiagramFile(file);
+          }
+          e.currentTarget.value = "";
+        }}
+      />
+
+      <div
+        style={{
+          display: "flex",
+          gap: 10,
+          alignItems: "center",
+          flexWrap: "wrap",
+          marginBottom: 12,
+        }}
+      >
         <button onClick={() => navigate("/diagrams")}>← Назад</button>
 
         <div style={{ fontWeight: 700 }}>
           {diagram ? `Редактор: ${diagram.title}` : "Редактор"}
         </div>
 
-        <button onClick={addEquipment} disabled={loading}>
-          + Оборудование
-        </button>
-
         <button
           onClick={() => {
             setTool((t) => (t === "select" ? "pipe" : "select"));
             setSelectedPipeVertex(null);
-            setSelectedPipeId(null);
+            setSelectedPipeIds([]);
             setSelectedIds([]);
             setIsSelecting(false);
             setSelectRect(null);
             setSelectStart(null);
-
-            // при переключении выключаем недорисованную трубу
             setIsDrawingPipe(false);
             setDraftPipePoints(null);
+            pipeDragStartRef.current = null;
+            pipeVertexDragRef.current = null;
           }}
         >
           {tool === "pipe" ? "Труба: ВЫКЛ" : "Труба: ВКЛ"}
@@ -774,23 +1345,120 @@ export default function Editor() {
           Копировать
         </button>
 
-        <button onClick={deleteSelected} disabled={selectedIds.length === 0 && !selectedPipeId}>
+        <button
+          onClick={deleteSelected}
+          disabled={selectedIds.length === 0 && selectedPipeIds.length === 0}
+        >
           Удалить
         </button>
 
-        <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+        <button onClick={exportDiagramToFile} disabled={loading}>
+          Экспорт JSON
+        </button>
+
+        <button onClick={() => importFileRef.current?.click()} disabled={loading}>
+          Импорт JSON
+        </button>
+
+        <button
+          onClick={() => {
+            setEventLog(
+              data.nodes.map((node) => ({
+                id: makeId(),
+                nodeId: node.id,
+                time: new Date().toLocaleTimeString(),
+                message: `${
+                  node.tag && node.tag.trim() !== "" ? node.tag : node.name
+                }: симуляция запущена`,
+                level: "info" as const,
+              }))
+            );
+            setIsSimulating(true);
+          }}
+          disabled={isSimulating || loading}
+        >
+          Старт симуляции
+        </button>
+
+        <button onClick={() => setIsSimulating(false)} disabled={!isSimulating}>
+          Стоп симуляции
+        </button>
+
+        <button onClick={() => setEventLog([])} disabled={eventLog.length === 0}>
+          Очистить журнал
+        </button>
+
+        <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center" }}>
+          <div
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              color: isSimulating ? "#15803d" : "#6b7280",
+            }}
+          >
+            {isSimulating ? "● Симуляция активна" : "● Симуляция остановлена"}
+          </div>
+
           <button onClick={saveDiagram} disabled={saving || loading}>
             {saving ? "Сохраняю..." : "Сохранить"}
           </button>
         </div>
       </div>
 
-      {error && <div style={{ marginTop: 10, color: "red" }}>{error}</div>}
-      {loading && <div style={{ marginTop: 10 }}>Загрузка...</div>}
+      {error && <div style={{ marginBottom: 10, color: "red" }}>{error}</div>}
+      {loading && <div style={{ marginBottom: 10 }}>Загрузка...</div>}
 
       {!loading && (
-        <div style={{ display: "flex", gap: 16, marginTop: 16 }}>
-          <div style={{ border: "1px solid #ccc", borderRadius: 8 }}>
+        <div
+          style={{
+            display: "flex",
+            gap: 12,
+            flex: 1,
+            minHeight: 0,
+            overflow: "hidden",
+          }}
+        >
+          <div
+            style={{
+              width: 220,
+              border: "1px solid #ccc",
+              borderRadius: 8,
+              padding: 12,
+              overflowY: "auto",
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: 10 }}>Библиотека элементов</div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <button onClick={() => addNode("equipment")}>Добавить оборудование</button>
+              <button onClick={() => addNode("pump")}>Добавить насос</button>
+              <button onClick={() => addNode("valve")}>Добавить клапан</button>
+              <button onClick={() => addNode("tank")}>Добавить ёмкость</button>
+              <button onClick={() => addNode("label")}>Добавить текст</button>
+            </div>
+
+            <div style={{ marginTop: 16, fontSize: 12, opacity: 0.7, lineHeight: 1.45 }}>
+              Здесь будет библиотека графических элементов мнемосхемы.
+              <br />
+              Позже сюда можно добавить датчики, индикаторы, поля значений и аварийные лампы.
+            </div>
+          </div>
+
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              minHeight: 0,
+              border: "1px solid #ccc",
+              borderRadius: 8,
+              overflow: "hidden",
+              background: "#fff",
+              display: "flex",
+              alignItems: "stretch",
+              justifyContent: "stretch",
+            }}
+          >
             <Stage
               ref={stageRef}
               width={STAGE_W}
@@ -804,9 +1472,18 @@ export default function Editor() {
               onMouseMove={handleMouseMove}
               onMouseUp={handleMouseUp}
               onDblClick={handleDblClick}
+              onDragMove={() => {
+                const stage = stageRef.current;
+                if (!stage) return;
+                setStagePos(stage.position());
+              }}
+              onDragEnd={() => {
+                const stage = stageRef.current;
+                if (!stage) return;
+                setStagePos(stage.position());
+              }}
             >
               <Layer>
-                {/* фон */}
                 <Rect
                   x={0}
                   y={0}
@@ -816,52 +1493,27 @@ export default function Editor() {
                   listening={false}
                 />
 
-                {/* сетка */}
                 {gridLines}
 
-                {/* трубы (под оборудованием) */}
                 {data.pipes.map((p) => {
-                  const isSel = p.id === selectedPipeId;
+                  const isSel = selectedPipeIds.includes(p.id);
                   return (
                     <Line
                       key={p.id}
                       points={p.points}
-                      stroke="#777"
-                      strokeWidth={p.strokeWidth}
+                      stroke={isSel ? "#2563eb" : "#777"}
+                      strokeWidth={isSel ? p.strokeWidth + 1 : p.strokeWidth}
                       lineCap="round"
                       lineJoin="round"
                       dash={p.dashed ? [10, 8] : undefined}
                       hitStrokeWidth={Math.max(16, p.strokeWidth + 10)}
                       onClick={(e) => {
                         e.cancelBubble = true;
-                        setSelectedPipeId(p.id);
+                        setSelectedPipeIds([p.id]);
                         setSelectedPipeVertex(null);
                         setSelectedIds([]);
                       }}
-                      onDragStart={(e) => {
-                        // drag whole pipe (только в select режиме)
-                        if (tool !== "select") return;
-                        if (selectedPipeId !== p.id) {
-                          setSelectedPipeId(p.id);
-                          setSelectedPipeVertex(null);
-                          setSelectedIds([]);
-                        }
-
-                        const wp = getWorldPointer();
-                        if (!wp) return;
-
-                        pipeDragStartRef.current = {
-                          pipeId: p.id,
-                          startPoints: [...p.points],
-                          startPointer: wp,
-                        };
-
-                        // отключим нативный drag Konva.Line (мы двигаем через setData)
-                        // поэтому просто предотвращаем
-                        e.target.stopDrag();
-                      }}
                       onMouseDown={(e) => {
-                        // ЛКМ по трубе: начинаем "ручной drag" (мы не используем draggable)
                         if (tool !== "select") return;
                         if (e.evt.button !== 0) return;
 
@@ -870,8 +1522,8 @@ export default function Editor() {
                         const wp = getWorldPointer();
                         if (!wp) return;
 
-                        if (selectedPipeId !== p.id) {
-                          setSelectedPipeId(p.id);
+                        if (!selectedPipeIds.includes(p.id)) {
+                          setSelectedPipeIds([p.id]);
                           setSelectedPipeVertex(null);
                           setSelectedIds([]);
                         }
@@ -882,29 +1534,10 @@ export default function Editor() {
                           startPointer: wp,
                         };
                       }}
-                      onMouseMove={(e) => {
-                        // двигаем трубу, если тянем её
-                        const st = pipeDragStartRef.current;
-                        if (!st) return;
-                        if (st.pipeId !== p.id) return;
-
-                        const wp = getWorldPointer();
-                        if (!wp) return;
-
-                        const dx = wp.x - st.startPointer.x;
-                        const dy = wp.y - st.startPointer.y;
-
-                        movePipeByDelta(st.pipeId, dx, dy, st.startPoints);
-                      }}
-                      onMouseUp={() => {
-                        pipeDragStartRef.current = null;
-                      }}
-                      listening={true}
                     />
                   );
                 })}
 
-                {/* draft труба (превью) */}
                 {tool === "pipe" && isDrawingPipe && draftPipePoints && (
                   <Line
                     points={draftPipePoints}
@@ -917,7 +1550,6 @@ export default function Editor() {
                   />
                 )}
 
-                {/* ручки вершин для выбранной трубы */}
                 {tool === "select" &&
                   selectedPipe &&
                   selectedPipe.points.map((_, i) => {
@@ -946,7 +1578,7 @@ export default function Editor() {
                           const wp = getWorldPointer();
                           if (!wp) return;
 
-                          setSelectedPipeId(selectedPipe.id);
+                          setSelectedPipeIds([selectedPipe.id]);
                           setSelectedPipeVertex({ pipeId: selectedPipe.id, index: i });
                           setSelectedIds([]);
 
@@ -957,27 +1589,10 @@ export default function Editor() {
                             startPointer: wp,
                           };
                         }}
-                        onMouseMove={() => {
-                          const st = pipeVertexDragRef.current;
-                          if (!st) return;
-                          if (st.pipeId !== selectedPipe.id || st.index !== i) return;
-
-                          const wp = getWorldPointer();
-                          if (!wp) return;
-
-                          const dx = snap(wp.x) - snap(st.startPointer.x);
-                          const dy = snap(wp.y) - snap(st.startPointer.y);
-
-                          movePipeVertex(st.pipeId, st.index, dx, dy, st.startPoints);
-                        }}
-                        onMouseUp={() => {
-                          pipeVertexDragRef.current = null;
-                        }}
                       />
                     );
                   })}
 
-                {/* рамка выделения */}
                 {selectRect && (
                   <Rect
                     x={selectRect.x}
@@ -991,7 +1606,6 @@ export default function Editor() {
                   />
                 )}
 
-                {/* nodes */}
                 {data.nodes.map((node) => {
                   const isSelected = selectedIds.includes(node.id);
 
@@ -1004,18 +1618,19 @@ export default function Editor() {
                       onClick={(e) => {
                         e.cancelBubble = true;
 
-                        // в режиме pipe клики по нодам не должны мешать рисованию
                         if (tool === "pipe") return;
 
                         const add = e.evt.shiftKey;
-                        setSelectedPipeId(null);
+                        setSelectedPipeIds([]);
                         setSelectedPipeVertex(null);
 
-                        if (!add) setSelectedIds([node.id]);
-                        else
+                        if (!add) {
+                          setSelectedIds([node.id]);
+                        } else {
                           setSelectedIds((prev) =>
                             prev.includes(node.id) ? prev : [...prev, node.id]
                           );
+                        }
                       }}
                       onTap={() => {
                         if (tool === "pipe") return;
@@ -1024,7 +1639,7 @@ export default function Editor() {
                       onDragStart={(e) => {
                         if (tool !== "select") return;
 
-                        setSelectedPipeId(null);
+                        setSelectedPipeIds([]);
                         setSelectedPipeVertex(null);
 
                         if (!selectedIds.includes(node.id)) {
@@ -1033,7 +1648,7 @@ export default function Editor() {
                           return;
                         }
 
-                        if (selectedIds.length > 1) {
+                        if (selectedIds.length > 1 || selectedPipeIds.length > 0) {
                           isGroupDragRef.current = true;
 
                           const map: Record<string, { x: number; y: number }> = {};
@@ -1042,13 +1657,17 @@ export default function Editor() {
                           });
                           dragStartPositionsRef.current = map;
 
-                          const stage = stageRef.current;
-                          const p = stage?.getPointerPosition();
-                          if (p) {
-                            dragStartPointerRef.current = {
-                              x: (p.x - stagePos.x) / stageScale,
-                              y: (p.y - stagePos.y) / stageScale,
-                            };
+                          const pipeMap: Record<string, number[]> = {};
+                          data.pipes.forEach((p) => {
+                            if (selectedPipeIds.includes(p.id)) {
+                              pipeMap[p.id] = [...p.points];
+                            }
+                          });
+                          pipeDragGroupStartRef.current = pipeMap;
+
+                          const wp = getWorldPointer();
+                          if (wp) {
+                            dragStartPointerRef.current = { x: wp.x, y: wp.y };
                           } else {
                             dragStartPointerRef.current = null;
                           }
@@ -1062,15 +1681,9 @@ export default function Editor() {
                       onDragMove={(e) => {
                         if (!isGroupDragRef.current) return;
 
-                        const stage = stageRef.current;
-                        const p = stage?.getPointerPosition();
                         const startP = dragStartPointerRef.current;
-                        if (!p || !startP) return;
-
-                        const worldNow = {
-                          x: (p.x - stagePos.x) / stageScale,
-                          y: (p.y - stagePos.y) / stageScale,
-                        };
+                        const worldNow = getWorldPointer();
+                        if (!worldNow || !startP) return;
 
                         const dx = worldNow.x - startP.x;
                         const dy = worldNow.y - startP.y;
@@ -1084,6 +1697,16 @@ export default function Editor() {
                               ? { ...n, x: startMap[n.id].x + dx, y: startMap[n.id].y + dy }
                               : n
                           ),
+                          pipes: prev.pipes.map((p) =>
+                            selectedPipeIds.includes(p.id) && pipeDragGroupStartRef.current[p.id]
+                              ? {
+                                  ...p,
+                                  points: pipeDragGroupStartRef.current[p.id].map((v, i) =>
+                                    i % 2 === 0 ? v + dx : v + dy
+                                  ),
+                                }
+                              : p
+                          ),
                         }));
 
                         const start = startMap[node.id];
@@ -1094,35 +1717,14 @@ export default function Editor() {
                           moveNode(node.id, e.target.x(), e.target.y());
                           return;
                         }
+
                         isGroupDragRef.current = false;
                         dragStartPointerRef.current = null;
                         dragStartPositionsRef.current = {};
+                        pipeDragGroupStartRef.current = {};
                       }}
                     >
-                      <Rect
-                        x={0}
-                        y={0}
-                        width={node.width}
-                        height={node.height}
-                        fill="white"
-                        stroke="black"
-                        strokeWidth={isSelected ? 3 : 1}
-                      />
-
-                      <Text
-                        x={8}
-                        y={8}
-                        width={node.width - 16}
-                        height={node.height - 16}
-                        fontSize={14}
-                        fill="black"
-                        text={
-                          node.tag && node.tag.trim() !== ""
-                            ? `${node.name}\n${node.tag}`
-                            : node.name
-                        }
-                        listening={false}
-                      />
+                      {renderNodeShape(node, isSelected)}
                     </Group>
                   );
                 })}
@@ -1130,168 +1732,268 @@ export default function Editor() {
             </Stage>
           </div>
 
-          {/* Правая панель (оставил, потому что она нужна для name/tag/x/y) */}
-          <div style={{ width: 340 }}>
-            <div style={{ border: "1px solid #ccc", borderRadius: 8, padding: 12 }}>
-              <div style={{ fontWeight: 700, marginBottom: 10 }}>Инструменты</div>
+          <div
+            style={{
+              width: 420,
+              minWidth: 420,
+              border: "1px solid #ccc",
+              borderRadius: 8,
+              padding: 12,
+              overflowY: "auto",
+              overflowX: "hidden",
+              flexShrink: 0,
+              boxSizing: "border-box",
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: 10 }}>Свойства</div>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <button onClick={addEquipment}>Добавить оборудование</button>
+            {selectedPipeIds.length > 0 && selectedPipe && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ fontSize: 12, opacity: 0.7 }}>
+                  Выбрана труба: <b>{selectedPipe.id}</b>
+                </div>
 
-                <button onClick={duplicateSelected} disabled={selectedIds.length === 0}>
-                  Копировать
-                </button>
-
-                <button onClick={deleteSelected} disabled={selectedIds.length === 0 && !selectedPipeId}>
-                  Удалить
-                </button>
-
-                <button
-                  onClick={() => {
-                    setTool((t) => (t === "select" ? "pipe" : "select"));
-                    setSelectedPipeVertex(null);
-                    setSelectedPipeId(null);
-                    setSelectedIds([]);
-                    setIsDrawingPipe(false);
-                    setDraftPipePoints(null);
-                  }}
-                >
-                  {tool === "pipe" ? "Режим трубы: ВЫКЛ" : "Режим трубы: ВКЛ"}
-                </button>
-
-                {tool === "pipe" && (
-                  <button
-                    onClick={() => {
-                      if (isDrawingPipe) commitDraftPipe();
+                <div>
+                  <div style={{ fontSize: 12, opacity: 0.7 }}>Толщина</div>
+                  <input
+                    type="number"
+                    value={selectedPipe.strokeWidth}
+                    onChange={(e) => {
+                      const w = Math.max(1, Number(e.target.value) || 1);
+                      setData((prev) => ({
+                        ...prev,
+                        pipes: prev.pipes.map((p) =>
+                          p.id === selectedPipe.id ? { ...p, strokeWidth: w } : p
+                        ),
+                      }));
                     }}
-                    disabled={!isDrawingPipe}
+                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
+                  />
+                </div>
+
+                <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    checked={!!selectedPipe.dashed}
+                    onChange={(e) => {
+                      const v = e.target.checked;
+                      setData((prev) => ({
+                        ...prev,
+                        pipes: prev.pipes.map((p) =>
+                          p.id === selectedPipe.id ? { ...p, dashed: v } : p
+                        ),
+                      }));
+                    }}
+                  />
+                  <span style={{ fontSize: 12, opacity: 0.85 }}>Пунктир</span>
+                </label>
+
+                <div style={{ fontSize: 12, opacity: 0.7 }}>
+                  Delete — удалить трубу.
+                </div>
+              </div>
+            )}
+
+            {selectedPipeIds.length === 0 && !selectedNode && (
+              <div style={{ fontSize: 14, opacity: 0.75 }}>
+                Выбери элемент или трубу.
+              </div>
+            )}
+
+            {selectedPipeIds.length === 0 && selectedNode && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 12, opacity: 0.7 }}>Тип</div>
+                  <select
+                    value={selectedNode.kind}
+                    onChange={(e) => updateSelectedKind(e.target.value as NodeKind)}
+                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                   >
-                    Готово (Enter / DoubleClick)
-                  </button>
-                )}
-              </div>
+                    <option value="equipment">Оборудование</option>
+                    <option value="pump">Насос</option>
+                    <option value="valve">Клапан</option>
+                    <option value="tank">Ёмкость</option>
+                    <option value="label">Текст</option>
+                  </select>
+                </div>
 
-              <div style={{ marginTop: 10, fontSize: 12, opacity: 0.7 }}>
-                Панорамирование: средняя кнопка мыши (колёсико) + перетаскивание
-                <br />
-                Зум: колесо мыши
-                <br />
-                Выделение рамкой: ЛКМ по пустому месту + потянуть (только в Select)
-                <br />
-                Труба: клики по пустоте добавляют точки (90°), Enter/DoubleClick — завершить
-                <br />
-                Трубу можно выделить кликом. В Select: перетаскивай трубу или её точки.
-              </div>
-            </div>
+                <div>
+                  <div style={{ fontSize: 12, opacity: 0.7 }}>Состояние</div>
+                  <select
+                    value={selectedNode.status}
+                    onChange={(e) => updateSelectedStatus(e.target.value as NodeStatus)}
+                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
+                  >
+                    <option value="normal">normal</option>
+                    <option value="warning">warning</option>
+                    <option value="alarm">alarm</option>
+                  </select>
+                </div>
 
-            <div style={{ height: 12 }} />
+                <div>
+                  <div style={{ fontSize: 12, opacity: 0.7 }}>Название</div>
+                  <input
+                    value={selectedNode.name}
+                    onChange={(e) => updateSelectedField("name", e.target.value)}
+                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
+                  />
+                </div>
 
-            <div style={{ border: "1px solid #ccc", borderRadius: 8, padding: 12 }}>
-              <div style={{ fontWeight: 700, marginBottom: 10 }}>Свойства</div>
+                <div>
+                  <div style={{ fontSize: 12, opacity: 0.7 }}>Тег</div>
+                  <input
+                    value={selectedNode.tag ?? ""}
+                    onChange={(e) => updateSelectedField("tag", e.target.value)}
+                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
+                  />
+                </div>
 
-              {selectedPipeId && selectedPipe && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{ fontSize: 12, opacity: 0.7 }}>
-                    Выбрана труба: <b>{selectedPipeId}</b>
+                <div style={{ display: "flex", gap: 8, width: "100%" }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 12, opacity: 0.7 }}>Значение</div>
+                    <input
+                      value={selectedNode.currentValue ?? ""}
+                      onChange={(e) => updateSelectedField("currentValue", e.target.value)}
+                      style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
+                    />
                   </div>
 
-                  <div>
-                    <div style={{ fontSize: 12, opacity: 0.7 }}>Толщина</div>
+                  <div style={{ width: 100, flexShrink: 0 }}>
+                    <div style={{ fontSize: 12, opacity: 0.7 }}>Ед.</div>
+                    <input
+                      value={selectedNode.unit ?? ""}
+                      onChange={(e) => updateSelectedField("unit", e.target.value)}
+                      style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 8, width: "100%" }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 12, opacity: 0.7 }}>X</div>
                     <input
                       type="number"
-                      value={selectedPipe.strokeWidth}
-                      onChange={(e) => {
-                        const w = Math.max(1, Number(e.target.value) || 1);
-                        setData((prev) => ({
-                          ...prev,
-                          pipes: prev.pipes.map((p) =>
-                            p.id === selectedPipeId ? { ...p, strokeWidth: w } : p
-                          ),
-                        }));
-                      }}
-                      style={{ width: "100%", padding: 8 }}
+                      value={Math.round(selectedNode.x)}
+                      onChange={(e) => updateSelectedXY("x", Number(e.target.value))}
+                      style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                     />
                   </div>
 
-                  <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 12, opacity: 0.7 }}>Y</div>
                     <input
-                      type="checkbox"
-                      checked={!!selectedPipe.dashed}
-                      onChange={(e) => {
-                        const v = e.target.checked;
-                        setData((prev) => ({
-                          ...prev,
-                          pipes: prev.pipes.map((p) =>
-                            p.id === selectedPipeId ? { ...p, dashed: v } : p
-                          ),
-                        }));
-                      }}
+                      type="number"
+                      value={Math.round(selectedNode.y)}
+                      onChange={(e) => updateSelectedXY("y", Number(e.target.value))}
+                      style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                     />
-                    <span style={{ fontSize: 12, opacity: 0.85 }}>Пунктир</span>
-                  </label>
-
-                  <div style={{ fontSize: 12, opacity: 0.7 }}>
-                    Delete — удалить трубу.
                   </div>
                 </div>
-              )}
 
-              {!selectedPipeId && !selectedNode && <div>Выбери элемент или трубу.</div>}
-
-              {!selectedPipeId && selectedNode && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div>
-                    <div style={{ fontSize: 12, opacity: 0.7 }}>Название</div>
-                    <input
-                      value={selectedNode.name}
-                      onChange={(e) => updateSelectedField("name", e.target.value)}
-                      style={{ width: "100%", padding: 8 }}
-                    />
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: 12, opacity: 0.7 }}>Тег</div>
-                    <input
-                      value={selectedNode.tag ?? ""}
-                      onChange={(e) => updateSelectedField("tag", e.target.value)}
-                      style={{ width: "100%", padding: 8 }}
-                    />
-                  </div>
-
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <div style={{ flex: 1 }}>
-                      <div style={{ fontSize: 12, opacity: 0.7 }}>X</div>
-                      <input
-                        type="number"
-                        value={Math.round(selectedNode.x)}
-                        onChange={(e) => updateSelectedXY("x", Number(e.target.value))}
-                        style={{ width: "100%", padding: 8 }}
-                      />
-                    </div>
-
-                    <div style={{ flex: 1 }}>
-                      <div style={{ fontSize: 12, opacity: 0.7 }}>Y</div>
-                      <input
-                        type="number"
-                        value={Math.round(selectedNode.y)}
-                        onChange={(e) => updateSelectedXY("y", Number(e.target.value))}
-                        style={{ width: "100%", padding: 8 }}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{ fontSize: 12, opacity: 0.7 }}>
-                    Сейчас свойства показываются для первого выбранного элемента.
-                  </div>
+                <div style={{ fontSize: 12, opacity: 0.7 }}>
+                  Тип: <b>{getKindLabel(selectedNode.kind)}</b>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             {selectedIds.length > 1 && (
-              <div style={{ marginTop: 10, fontSize: 12, opacity: 0.7 }}>
+              <div style={{ marginTop: 12, fontSize: 12, opacity: 0.7 }}>
                 Выделено элементов: <b>{selectedIds.length}</b>
               </div>
             )}
+
+            <div style={{ marginTop: 18 }}>
+              <div style={{ fontWeight: 700, marginBottom: 10 }}>
+                {selectedNode
+                  ? `Журнал: ${
+                      selectedNode.tag && selectedNode.tag.trim() !== ""
+                        ? selectedNode.tag
+                        : selectedNode.name
+                    }`
+                  : selectedPipeIds.length > 0
+                  ? "Журнал событий"
+                  : "Журнал событий"}
+              </div>
+
+              <div style={{ fontSize: 12, color: "#9ca3af", marginBottom: 8 }}>
+                selectedNodeId: {selectedNodeId ?? "null"}
+              </div>
+
+              {visibleEventLog.length === 0 ? (
+                <div style={{ fontSize: 12, color: "#9ca3af" }}>
+                  {selectedNode
+                    ? "Для выбранного элемента пока не было изменений состояния."
+                    : selectedPipeIds.length > 0
+                    ? "Для трубы журнал не ведётся."
+                    : "Событий пока нет."}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    maxHeight: 260,
+                    overflowY: "auto",
+                    border: "1px solid #4b5563",
+                    borderRadius: 8,
+                    padding: 8,
+                    background: "#1f2937",
+                  }}
+                >
+                  {visibleEventLog.map((item) => {
+                    const bg =
+                      item.level === "alarm"
+                        ? "#7f1d1d"
+                        : item.level === "warning"
+                        ? "#78350f"
+                        : "#374151";
+
+                    const border =
+                      item.level === "alarm"
+                        ? "#ef4444"
+                        : item.level === "warning"
+                        ? "#f59e0b"
+                        : "#6b7280";
+
+                    return (
+                      <div
+                        key={item.id}
+                        style={{
+                          border: `1px solid ${border}`,
+                          borderRadius: 6,
+                          padding: 8,
+                          background: bg,
+                          color: "#f9fafb",
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: "#d1d5db",
+                            marginBottom: 4,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {item.time}
+                        </div>
+
+                        <div
+                          style={{
+                            fontSize: 13,
+                            color: "#ffffff",
+                            fontWeight: 500,
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          {item.message}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

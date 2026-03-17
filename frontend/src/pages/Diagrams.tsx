@@ -78,7 +78,7 @@ export default function Diagrams() {
 
       const response = await api.post("/diagrams/", {
         title: newTitle.trim(),
-        data: { meta: { version: 1 }, nodes: [], edges: [] },
+        data: { meta: { version: 1 }, nodes: [], pipes: [] },
       });
 
       setDiagrams([response.data, ...diagrams]);
