@@ -9,6 +9,7 @@ import { clearToken } from "../auth";
 import { api } from "../api";
 import Konva from "konva";
 import React from "react";
+import "./Auth.css";
 
 type NodeKind = "equipment" | "pump" | "valve" | "tank" | "label";
 type NodeStatus = "normal" | "warning" | "alarm";
@@ -1283,17 +1284,7 @@ export default function Editor() {
   }
 
   return (
-    <div
-      style={{
-        width: "100vw",
-        height: "100vh",
-        display: "flex",
-        flexDirection: "column",
-        padding: 16,
-        boxSizing: "border-box",
-        overflow: "hidden",
-      }}
-    >
+    <div className="editor-page">
       <input
         ref={importFileRef}
         type="file"
@@ -1308,22 +1299,17 @@ export default function Editor() {
         }}
       />
 
-      <div
-        style={{
-          display: "flex",
-          gap: 10,
-          alignItems: "center",
-          flexWrap: "wrap",
-          marginBottom: 12,
-        }}
-      >
-        <button onClick={() => navigate("/diagrams")}>← Назад</button>
+      <div className="editor-toolbar">
+        <button className="btn btn-secondary" onClick={() => navigate("/diagrams")}>
+          ← Назад
+        </button>
 
-        <div style={{ fontWeight: 700 }}>
+        <div className="editor-title">
           {diagram ? `Редактор: ${diagram.title}` : "Редактор"}
         </div>
 
         <button
+          className={`btn ${tool === "pipe" ? "btn-primary" : "btn-secondary"}`}
           onClick={() => {
             setTool((t) => (t === "select" ? "pipe" : "select"));
             setSelectedPipeVertex(null);
@@ -1341,26 +1327,36 @@ export default function Editor() {
           {tool === "pipe" ? "Труба: ВЫКЛ" : "Труба: ВКЛ"}
         </button>
 
-        <button onClick={duplicateSelected} disabled={selectedIds.length === 0}>
+        <button
+          className="btn btn-secondary"
+          onClick={duplicateSelected}
+          disabled={selectedIds.length === 0}
+        >
           Копировать
         </button>
 
         <button
+          className="btn btn-danger"
           onClick={deleteSelected}
           disabled={selectedIds.length === 0 && selectedPipeIds.length === 0}
         >
           Удалить
         </button>
 
-        <button onClick={exportDiagramToFile} disabled={loading}>
+        <button className="btn btn-secondary" onClick={exportDiagramToFile} disabled={loading}>
           Экспорт JSON
         </button>
 
-        <button onClick={() => importFileRef.current?.click()} disabled={loading}>
+        <button
+          className="btn btn-secondary"
+          onClick={() => importFileRef.current?.click()}
+          disabled={loading}
+        >
           Импорт JSON
         </button>
 
         <button
+          className="btn btn-primary"
           onClick={() => {
             setEventLog(
               data.nodes.map((node) => ({
@@ -1380,85 +1376,70 @@ export default function Editor() {
           Старт симуляции
         </button>
 
-        <button onClick={() => setIsSimulating(false)} disabled={!isSimulating}>
+        <button
+          className="btn btn-secondary"
+          onClick={() => setIsSimulating(false)}
+          disabled={!isSimulating}
+        >
           Стоп симуляции
         </button>
 
-        <button onClick={() => setEventLog([])} disabled={eventLog.length === 0}>
+        <button
+          className="btn btn-secondary"
+          onClick={() => setEventLog([])}
+          disabled={eventLog.length === 0}
+        >
           Очистить журнал
         </button>
 
         <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center" }}>
           <div
-            style={{
-              fontSize: 12,
-              fontWeight: 600,
-              color: isSimulating ? "#15803d" : "#6b7280",
-            }}
+            className="editor-status"
+            style={{ color: isSimulating ? "#22c55e" : "#9ca3af" }}
           >
             {isSimulating ? "● Симуляция активна" : "● Симуляция остановлена"}
           </div>
 
-          <button onClick={saveDiagram} disabled={saving || loading}>
+          <button className="btn btn-primary" onClick={saveDiagram} disabled={saving || loading}>
             {saving ? "Сохраняю..." : "Сохранить"}
           </button>
         </div>
       </div>
 
-      {error && <div style={{ marginBottom: 10, color: "red" }}>{error}</div>}
-      {loading && <div style={{ marginBottom: 10 }}>Загрузка...</div>}
+      {error && <div className="editor-message-error">{error}</div>}
+      {loading && <div className="editor-message-info">Загрузка...</div>}
 
       {!loading && (
-        <div
-          style={{
-            display: "flex",
-            gap: 12,
-            flex: 1,
-            minHeight: 0,
-            overflow: "hidden",
-          }}
-        >
-          <div
-            style={{
-              width: 220,
-              border: "1px solid #ccc",
-              borderRadius: 8,
-              padding: 12,
-              overflowY: "auto",
-              flexShrink: 0,
-            }}
-          >
-            <div style={{ fontWeight: 700, marginBottom: 10 }}>Библиотека элементов</div>
+        <div className="editor-layout">
+          <div className="editor-sidebar">
+            <div className="editor-panel-title">Библиотека элементов</div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <button onClick={() => addNode("equipment")}>Добавить оборудование</button>
-              <button onClick={() => addNode("pump")}>Добавить насос</button>
-              <button onClick={() => addNode("valve")}>Добавить клапан</button>
-              <button onClick={() => addNode("tank")}>Добавить ёмкость</button>
-              <button onClick={() => addNode("label")}>Добавить текст</button>
+              <button className="btn btn-secondary" onClick={() => addNode("equipment")}>
+                Добавить оборудование
+              </button>
+              <button className="btn btn-secondary" onClick={() => addNode("pump")}>
+                Добавить насос
+              </button>
+              <button className="btn btn-secondary" onClick={() => addNode("valve")}>
+                Добавить клапан
+              </button>
+              <button className="btn btn-secondary" onClick={() => addNode("tank")}>
+                Добавить ёмкость
+              </button>
+              <button className="btn btn-secondary" onClick={() => addNode("label")}>
+                Добавить текст
+              </button>
             </div>
 
-            <div style={{ marginTop: 16, fontSize: 12, opacity: 0.7, lineHeight: 1.45 }}>
+            <div className="editor-hint">
               Здесь будет библиотека графических элементов мнемосхемы.
               <br />
               Позже сюда можно добавить датчики, индикаторы, поля значений и аварийные лампы.
             </div>
           </div>
 
-          <div
-            style={{
-              flex: 1,
-              minWidth: 0,
-              minHeight: 0,
-              border: "1px solid #ccc",
-              borderRadius: 8,
-              overflow: "hidden",
-              background: "#fff",
-              display: "flex",
-              alignItems: "stretch",
-              justifyContent: "stretch",
-            }}
-          >
+          <div className="editor-canvas-wrap">
             <Stage
               ref={stageRef}
               width={STAGE_W}
@@ -1732,30 +1713,19 @@ export default function Editor() {
             </Stage>
           </div>
 
-          <div
-            style={{
-              width: 420,
-              minWidth: 420,
-              border: "1px solid #ccc",
-              borderRadius: 8,
-              padding: 12,
-              overflowY: "auto",
-              overflowX: "hidden",
-              flexShrink: 0,
-              boxSizing: "border-box",
-            }}
-          >
-            <div style={{ fontWeight: 700, marginBottom: 10 }}>Свойства</div>
+          <div className="editor-properties">
+            <div className="editor-panel-title">Свойства</div>
 
             {selectedPipeIds.length > 0 && selectedPipe && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <div style={{ fontSize: 12, opacity: 0.7 }}>
+              <div className="editor-section">
+                <div className="editor-label">
                   Выбрана труба: <b>{selectedPipe.id}</b>
                 </div>
 
                 <div>
-                  <div style={{ fontSize: 12, opacity: 0.7 }}>Толщина</div>
+                  <div className="editor-label">Толщина</div>
                   <input
+                    className="editor-input"
                     type="number"
                     value={selectedPipe.strokeWidth}
                     onChange={(e) => {
@@ -1767,7 +1737,6 @@ export default function Editor() {
                         ),
                       }));
                     }}
-                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                   />
                 </div>
 
@@ -1785,29 +1754,27 @@ export default function Editor() {
                       }));
                     }}
                   />
-                  <span style={{ fontSize: 12, opacity: 0.85 }}>Пунктир</span>
+                  <span className="editor-label" style={{ marginBottom: 0 }}>
+                    Пунктир
+                  </span>
                 </label>
 
-                <div style={{ fontSize: 12, opacity: 0.7 }}>
-                  Delete — удалить трубу.
-                </div>
+                <div className="editor-hint">Delete — удалить трубу.</div>
               </div>
             )}
 
             {selectedPipeIds.length === 0 && !selectedNode && (
-              <div style={{ fontSize: 14, opacity: 0.75 }}>
-                Выбери элемент или трубу.
-              </div>
+              <div className="editor-message-info">Выбери элемент или трубу.</div>
             )}
 
             {selectedPipeIds.length === 0 && selectedNode && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="editor-section">
                 <div>
-                  <div style={{ fontSize: 12, opacity: 0.7 }}>Тип</div>
+                  <div className="editor-label">Тип</div>
                   <select
+                    className="editor-select"
                     value={selectedNode.kind}
                     onChange={(e) => updateSelectedKind(e.target.value as NodeKind)}
-                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                   >
                     <option value="equipment">Оборудование</option>
                     <option value="pump">Насос</option>
@@ -1818,11 +1785,11 @@ export default function Editor() {
                 </div>
 
                 <div>
-                  <div style={{ fontSize: 12, opacity: 0.7 }}>Состояние</div>
+                  <div className="editor-label">Состояние</div>
                   <select
+                    className="editor-select"
                     value={selectedNode.status}
                     onChange={(e) => updateSelectedStatus(e.target.value as NodeStatus)}
-                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                   >
                     <option value="normal">normal</option>
                     <option value="warning">warning</option>
@@ -1831,79 +1798,79 @@ export default function Editor() {
                 </div>
 
                 <div>
-                  <div style={{ fontSize: 12, opacity: 0.7 }}>Название</div>
+                  <div className="editor-label">Название</div>
                   <input
+                    className="editor-input"
                     value={selectedNode.name}
                     onChange={(e) => updateSelectedField("name", e.target.value)}
-                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                   />
                 </div>
 
                 <div>
-                  <div style={{ fontSize: 12, opacity: 0.7 }}>Тег</div>
+                  <div className="editor-label">Тег</div>
                   <input
+                    className="editor-input"
                     value={selectedNode.tag ?? ""}
                     onChange={(e) => updateSelectedField("tag", e.target.value)}
-                    style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                   />
                 </div>
 
-                <div style={{ display: "flex", gap: 8, width: "100%" }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 12, opacity: 0.7 }}>Значение</div>
+                <div className="editor-row">
+                  <div style={{ flex: 1 }}>
+                    <div className="editor-label">Значение</div>
                     <input
+                      className="editor-input"
                       value={selectedNode.currentValue ?? ""}
                       onChange={(e) => updateSelectedField("currentValue", e.target.value)}
-                      style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                     />
                   </div>
 
                   <div style={{ width: 100, flexShrink: 0 }}>
-                    <div style={{ fontSize: 12, opacity: 0.7 }}>Ед.</div>
+                    <div className="editor-label">Ед.</div>
                     <input
+                      className="editor-input"
                       value={selectedNode.unit ?? ""}
                       onChange={(e) => updateSelectedField("unit", e.target.value)}
-                      style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                     />
                   </div>
                 </div>
 
-                <div style={{ display: "flex", gap: 8, width: "100%" }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 12, opacity: 0.7 }}>X</div>
+                <div className="editor-row">
+                  <div style={{ flex: 1 }}>
+                    <div className="editor-label">X</div>
                     <input
+                      className="editor-input"
                       type="number"
                       value={Math.round(selectedNode.x)}
                       onChange={(e) => updateSelectedXY("x", Number(e.target.value))}
-                      style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                     />
                   </div>
 
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 12, opacity: 0.7 }}>Y</div>
+                  <div style={{ flex: 1 }}>
+                    <div className="editor-label">Y</div>
                     <input
+                      className="editor-input"
                       type="number"
                       value={Math.round(selectedNode.y)}
                       onChange={(e) => updateSelectedXY("y", Number(e.target.value))}
-                      style={{ width: "100%", padding: 8, boxSizing: "border-box" }}
                     />
                   </div>
                 </div>
 
-                <div style={{ fontSize: 12, opacity: 0.7 }}>
+                <div className="editor-hint">
                   Тип: <b>{getKindLabel(selectedNode.kind)}</b>
                 </div>
               </div>
             )}
 
             {selectedIds.length > 1 && (
-              <div style={{ marginTop: 12, fontSize: 12, opacity: 0.7 }}>
+              <div className="editor-hint">
                 Выделено элементов: <b>{selectedIds.length}</b>
               </div>
             )}
 
             <div style={{ marginTop: 18 }}>
-              <div style={{ fontWeight: 700, marginBottom: 10 }}>
+              <div className="editor-panel-title" style={{ marginBottom: 10 }}>
                 {selectedNode
                   ? `Журнал: ${
                       selectedNode.tag && selectedNode.tag.trim() !== ""
@@ -1915,12 +1882,12 @@ export default function Editor() {
                   : "Журнал событий"}
               </div>
 
-              <div style={{ fontSize: 12, color: "#9ca3af", marginBottom: 8 }}>
+              <div className="editor-label" style={{ color: "#9ca3af", marginBottom: 8 }}>
                 selectedNodeId: {selectedNodeId ?? "null"}
               </div>
 
               {visibleEventLog.length === 0 ? (
-                <div style={{ fontSize: 12, color: "#9ca3af" }}>
+                <div className="editor-label" style={{ color: "#9ca3af" }}>
                   {selectedNode
                     ? "Для выбранного элемента пока не было изменений состояния."
                     : selectedPipeIds.length > 0
@@ -1928,19 +1895,7 @@ export default function Editor() {
                     : "Событий пока нет."}
                 </div>
               ) : (
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                    maxHeight: 260,
-                    overflowY: "auto",
-                    border: "1px solid #4b5563",
-                    borderRadius: 8,
-                    padding: 8,
-                    background: "#1f2937",
-                  }}
-                >
+                <div className="editor-log-box">
                   {visibleEventLog.map((item) => {
                     const bg =
                       item.level === "alarm"
@@ -1959,35 +1914,14 @@ export default function Editor() {
                     return (
                       <div
                         key={item.id}
+                        className="editor-log-item"
                         style={{
                           border: `1px solid ${border}`,
-                          borderRadius: 6,
-                          padding: 8,
                           background: bg,
-                          color: "#f9fafb",
                         }}
                       >
-                        <div
-                          style={{
-                            fontSize: 11,
-                            color: "#d1d5db",
-                            marginBottom: 4,
-                            fontWeight: 600,
-                          }}
-                        >
-                          {item.time}
-                        </div>
-
-                        <div
-                          style={{
-                            fontSize: 13,
-                            color: "#ffffff",
-                            fontWeight: 500,
-                            lineHeight: 1.4,
-                          }}
-                        >
-                          {item.message}
-                        </div>
+                        <div className="editor-log-time">{item.time}</div>
+                        <div className="editor-log-text">{item.message}</div>
                       </div>
                     );
                   })}

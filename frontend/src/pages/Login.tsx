@@ -2,75 +2,75 @@ import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { api } from "../api";
 import { saveToken } from "../auth";
+import "./Auth.css";
 
 export default function Login() {
-    // useNavigate позволяет программно переходить на другую страницу
-    const navigate = useNavigate();
+  const navigate = useNavigate();
 
-    // Состояния для хранения логина и пароля
-    const [username, setUsername] = useState("");
-    const [password, setPassword] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
 
-    // Состояние для ошибки
-    const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
-    // Состояние загрузки (чтобы кнопка блокировалась во время запроса)
-    const [loading, setLoading] = useState(false);
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
 
-    async function handleLogin() {
-        try {
-            setLoading(true);
-            setError(null);
+    try {
+      setLoading(true);
+      setError(null);
 
-            // Отправляем POST запрос на Django
-            const response = await api.post("/auth/login/", {
-                username: username,
-                password: password,
-            });
+      const response = await api.post("/auth/login/", {
+        username: username.trim(),
+        password,
+      });
 
-            // Берем access токен из ответа
-            const accessToken = response.data.access;
+      const accessToken = response.data.access;
+      saveToken(accessToken);
 
-            // Сохраняем токен в localStorage
-            saveToken(accessToken);
-
-            // Переходим на страницу схем
-            navigate("/diagrams");
-        } catch {
-            setError("Ошибка входа. Проверь логин и пароль.");
-        } finally {
-            setLoading(false);
-        }
+      navigate("/diagrams");
+    } catch {
+      setError("Ошибка входа. Проверь логин и пароль.");
+    } finally {
+      setLoading(false);
     }
+  }
 
-    return (
-        <div style={{ padding: 30, maxWidth: 400 }}>
-            <h2>Вход</h2>
+  return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <h1 className="auth-title">Вход</h1>
+        <p className="auth-subtitle">Войди в систему</p>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <input
-                    placeholder="Логин"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                />
+        <form className="auth-form" onSubmit={handleLogin}>
+          <input
+            className="auth-input"
+            placeholder="Логин"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            disabled={loading}
+          />
 
-                <input
-                    placeholder="Пароль"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                />
+          <input
+            className="auth-input"
+            placeholder="Пароль"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            disabled={loading}
+          />
 
-                <button onClick={handleLogin} disabled={loading}>
-                    {loading ? "Входим..." : "Войти"}
-                </button>
+          {error && <div className="auth-error">{error}</div>}
 
-                {error && <div style={{ color: "red" }}>{error}</div>}
+          <button className="auth-button" type="submit" disabled={loading}>
+            {loading ? "Входим..." : "Войти"}
+          </button>
+        </form>
 
-                <div>
-                    Нет аккаунта? <Link to="/register">Регистрация</Link>
-                </div>
-            </div>
+        <div className="auth-footer">
+          Нет аккаунта? <Link to="/register">Регистрация</Link>
         </div>
-    );
+      </div>
+    </div>
+  );
 }

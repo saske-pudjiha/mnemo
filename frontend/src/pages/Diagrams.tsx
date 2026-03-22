@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { clearToken, getToken } from "../auth";
+import "./Auth.css";
 
 type Diagram = {
   id: number;
@@ -18,11 +19,7 @@ export default function Diagrams() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-
-  // поле ввода для названия новой схемы
   const [newTitle, setNewTitle] = useState("");
-
-  // id схемы, для которой сейчас показываем подтверждение удаления
   const [deleteId, setDeleteId] = useState<number | null>(null);
 
   useEffect(() => {
@@ -33,10 +30,8 @@ export default function Diagrams() {
     }
 
     loadDiagrams();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // маленькая функция чтобы показывать сообщения и через 3 секунды убирать
   function showInfo(text: string) {
     setInfo(text);
     setTimeout(() => setInfo(null), 3000);
@@ -49,16 +44,7 @@ export default function Diagrams() {
 
       const response = await api.get("/diagrams/");
       setDiagrams(response.data);
-    } catch (e: unknown) {
-      // 401 — токен протух
-      if (typeof e === "object" && e !== null && "response" in e) {
-        const err = e as { response?: { status?: number } };
-        if (err.response?.status === 401) {
-          clearToken();
-          navigate("/login");
-          return;
-        }
-      }
+    } catch {
       setError("Не удалось загрузить список схем.");
     } finally {
       setLoading(false);
@@ -66,8 +52,7 @@ export default function Diagrams() {
   }
 
   async function createDiagram() {
-    // убираем случай, когда название пустое
-    if (newTitle.trim() === "") {
+    if (!newTitle.trim()) {
       setError("Введите название схемы.");
       return;
     }
@@ -91,28 +76,15 @@ export default function Diagrams() {
     }
   }
 
-  // 1-й клик по "Удалить" — включаем подтверждение
-  function askDelete(id: number) {
-    setDeleteId(id);
-  }
-
-  // нажали "Отмена" — убираем подтверждение
-  function cancelDelete() {
-    setDeleteId(null);
-  }
-
-  // нажали "Да" — реально удаляем
   async function confirmDelete(id: number) {
     try {
       setLoading(true);
-      setError(null);
-
       await api.delete(`/diagrams/${id}/`);
       setDiagrams(diagrams.filter((d) => d.id !== id));
       setDeleteId(null);
-      showInfo("Схема удалена 🗑️");
+      showInfo("Схема удалена");
     } catch {
-      setError("Не удалось удалить схему.");
+      setError("Ошибка удаления.");
     } finally {
       setLoading(false);
     }
@@ -128,84 +100,80 @@ export default function Diagrams() {
   }
 
   return (
-    <div style={{ padding: 24, maxWidth: 900 }}>
-      <h2>Мои мнемосхемы</h2>
+    <div className="diagrams-page">
+      <div className="diagrams-container">
 
-      {/* Панель создания */}
-      <div style={{ display: "flex", gap: 10, marginBottom: 16 }}>
-        <input
-          placeholder="Название новой схемы"
-          value={newTitle}
-          onChange={(e) => setNewTitle(e.target.value)}
-          style={{ flex: 1, padding: 8 }}
-        />
-
-        <button onClick={createDiagram} disabled={loading}>
-          + Создать
-        </button>
-
-        <button onClick={loadDiagrams} disabled={loading}>
-          Обновить
-        </button>
-
-        <button onClick={handleLogout}>Выйти</button>
-      </div>
-
-      {/* Сообщения */}
-      {info && (
-        <div style={{ marginBottom: 12, padding: 10, border: "1px solid #ccc" }}>
-          {info}
+        <div className="diagrams-header">
+          <div className="diagrams-title">Мои мнемосхемы</div>
+          <button className="btn btn-secondary" onClick={handleLogout}>
+            Выйти
+          </button>
         </div>
-      )}
 
-      {error && (
-        <div style={{ color: "red", marginBottom: 12 }}>
-          {error}
+        <div className="diagrams-toolbar">
+          <input
+            className="diagrams-input"
+            placeholder="Название новой схемы..."
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+          />
+
+          <button className="btn btn-primary" onClick={createDiagram}>
+            + Создать
+          </button>
+
+          <button className="btn btn-secondary" onClick={loadDiagrams}>
+            Обновить
+          </button>
         </div>
-      )}
 
-      {loading && <div>Загрузка...</div>}
+        {info && <div className="info-box">{info}</div>}
+        {error && <div className="error-box">{error}</div>}
 
-      {!loading && diagrams.length === 0 && <div>Схем пока нет.</div>}
+        {loading && <div>Загрузка...</div>}
 
-      {!loading && diagrams.length > 0 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {!loading && diagrams.length === 0 && (
+          <div style={{ opacity: 0.7 }}>Схем пока нет.</div>
+        )}
+
+        <div className="diagrams-grid">
           {diagrams.map((d) => (
-            <div
-              key={d.id}
-              style={{
-                border: "1px solid #ccc",
-                padding: 12,
-                borderRadius: 8,
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
+            <div key={d.id} className="diagram-card">
               <div>
-                <div>
-                  <b>{d.title}</b>
-                </div>
-                <div style={{ fontSize: 12, opacity: 0.7 }}>
+                <div className="diagram-title">{d.title}</div>
+                <div className="diagram-date">
                   Обновлено: {new Date(d.updated_at).toLocaleString()}
                 </div>
               </div>
 
-              <div style={{ display: "flex", gap: 8 }}>
-                <button onClick={() => openDiagram(d.id)}>Открыть</button>
+              <div className="diagram-actions">
+                <button
+                  className="btn btn-primary"
+                  onClick={() => openDiagram(d.id)}
+                >
+                  Открыть
+                </button>
 
-                {/* если это схема в режиме подтверждения удаления */}
                 {deleteId === d.id ? (
                   <>
-                    <button onClick={() => confirmDelete(d.id)} disabled={loading}>
+                    <button
+                      className="btn btn-danger"
+                      onClick={() => confirmDelete(d.id)}
+                    >
                       Да
                     </button>
-                    <button onClick={cancelDelete} disabled={loading}>
+                    <button
+                      className="btn btn-secondary"
+                      onClick={() => setDeleteId(null)}
+                    >
                       Отмена
                     </button>
                   </>
                 ) : (
-                  <button onClick={() => askDelete(d.id)} disabled={loading}>
+                  <button
+                    className="btn btn-danger"
+                    onClick={() => setDeleteId(d.id)}
+                  >
                     Удалить
                   </button>
                 )}
@@ -213,7 +181,7 @@ export default function Diagrams() {
             </div>
           ))}
         </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -2,81 +2,90 @@ import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { api } from "../api";
 import { saveToken } from "../auth";
+import "./Auth.css";
 
 export default function Register() {
-    // нужно чтобы после регистрации перейти на /diagrams
-    const navigate = useNavigate();
+  const navigate = useNavigate();
 
-    // тут храним то, что пользователь вводит в поля
-    const [username, setUsername] = useState("");
-    const [password, setPassword] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
 
-    // ошибка для вывода на экран
-    const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
-    // чтобы кнопка блокировалась во время запросов
-    const [loading, setLoading] = useState(false);
+  async function handleRegister(e: React.FormEvent) {
+    e.preventDefault();
 
-    async function handleRegister() {
-        try {
-            setLoading(true);
-            setError(null);
-
-            // 1) Регистрируем пользователя
-            await api.post("/auth/register/", {
-                username: username,
-                password: password,
-            });
-
-            // 2) Сразу логинимся теми же данными
-            const response = await api.post("/auth/login/", {
-                username: username,
-                password: password,
-            });
-
-            // 3) Берём access токен из ответа
-            const accessToken = response.data.access;
-
-            // 4) Сохраняем токен в localStorage
-            saveToken(accessToken);
-
-            // 5) Переходим на страницу схем
-            navigate("/diagrams");
-        } catch {
-            setError("Ошибка регистрации. Возможно логин уже занят.");
-        } finally {
-            setLoading(false);
-        }
+    if (username.trim().length < 3) {
+      setError("Логин должен быть не короче 3 символов.");
+      return;
     }
 
-    return (
-        <div style={{ padding: 30, maxWidth: 400 }}>
-            <h2>Регистрация</h2>
+    if (password.length < 6) {
+      setError("Пароль должен содержать минимум 6 символов.");
+      return;
+    }
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <input
-                    placeholder="Логин"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                />
+    try {
+      setLoading(true);
+      setError(null);
 
-                <input
-                    placeholder="Пароль (минимум 6 символов)"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                />
+      await api.post("/auth/register/", {
+        username: username.trim(),
+        password,
+      });
 
-                <button onClick={handleRegister} disabled={loading}>
-                    {loading ? "Создаём..." : "Зарегистрироваться"}
-                </button>
+      const response = await api.post("/auth/login/", {
+        username: username.trim(),
+        password,
+      });
 
-                {error && <div style={{ color: "red" }}>{error}</div>}
+      const accessToken = response.data.access;
+      saveToken(accessToken);
 
-                <div>
-                    Уже есть аккаунт? <Link to="/login">Войти</Link>
-                </div>
-            </div>
+      navigate("/diagrams");
+    } catch {
+      setError("Ошибка регистрации. Возможно логин уже занят.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <h1 className="auth-title">Регистрация</h1>
+        <p className="auth-subtitle">Создай аккаунт для работы с мнемосхемами</p>
+
+        <form className="auth-form" onSubmit={handleRegister}>
+          <input
+            className="auth-input"
+            placeholder="Логин"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            disabled={loading}
+          />
+
+          <input
+            className="auth-input"
+            placeholder="Пароль (минимум 6 символов)"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            disabled={loading}
+          />
+
+          {error && <div className="auth-error">{error}</div>}
+
+          <button className="auth-button" type="submit" disabled={loading}>
+            {loading ? "Создаём..." : "Зарегистрироваться"}
+          </button>
+        </form>
+
+        <div className="auth-footer">
+          Уже есть аккаунт? <Link to="/login">Войти</Link>
         </div>
-    );
+      </div>
+    </div>
+  );
 }
