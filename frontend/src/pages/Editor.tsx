@@ -4,6 +4,7 @@ import { Stage, Layer, Rect, Text, Group, Line, Circle } from "react-konva";
 import { simulateDiagramStep } from "../simulation/simulator";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { useTelemetry } from "../telemetry/useTelemetry";
 import type { KonvaEventObject } from "konva/lib/Node";
 import { clearToken } from "../auth";
 import { api } from "../api";
@@ -236,6 +237,8 @@ export default function Editor() {
     nodes: [],
     pipes: [],
   });
+
+   useTelemetry(setData);
 
   const [tool, setTool] = useState<"select" | "pipe">("select");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
