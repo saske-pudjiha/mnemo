@@ -1,6 +1,18 @@
-export type TelemetryMap = Record<string, { value: number }>;
+export type TelemetryMap = Record<string, { value: number; timestamp?: string }>;
 
-export function applyTelemetryToNodes(nodes: any[], telemetry: TelemetryMap) {
+export type TelemetryNodeStatus = "normal" | "warning" | "alarm";
+
+export type TelemetryNodeItem = {
+  id: string;
+  tag?: string;
+  currentValue?: string;
+  status: TelemetryNodeStatus;
+};
+
+export function applyTelemetryToNodes<T extends TelemetryNodeItem>(
+  nodes: T[],
+  telemetry: TelemetryMap
+): T[] {
   return nodes.map((node) => {
     if (!node.tag) return node;
 

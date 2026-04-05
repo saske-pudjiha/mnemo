@@ -50,6 +50,15 @@ type Diagram = {
   updated_at: string;
 };
 
+type TelemetryLogItem = {
+  id: string;
+  nodeId: string;
+  tag: string;
+  time: string;
+  message: string;
+  level: "info" | "warning" | "alarm";
+};
+
 function isNodeKind(v: unknown): v is NodeKind {
   return (
     v === "equipment" ||
@@ -130,9 +139,9 @@ function normalizeDiagramData(value: unknown): DiagramData {
 
   const version =
     typeof v.meta === "object" &&
-    v.meta !== null &&
-    "version" in (v.meta as object) &&
-    typeof (v.meta as { version?: unknown }).version === "number"
+      v.meta !== null &&
+      "version" in (v.meta as object) &&
+      typeof (v.meta as { version?: unknown }).version === "number"
       ? (v.meta as { version: number }).version
       : 1;
 
@@ -193,7 +202,7 @@ function getKindLabel(kind: NodeKind) {
     case "valve":
       return "Клапан";
     case "tank":
-      return "Ёмкость";
+      return "Емкость";
     case "label":
       return "Текст";
   }
@@ -238,8 +247,6 @@ export default function Editor() {
     pipes: [],
   });
 
-   useTelemetry(setData);
-
   const [tool, setTool] = useState<"select" | "pipe">("select");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedPipeIds, setSelectedPipeIds] = useState<string[]>([]);
@@ -252,8 +259,11 @@ export default function Editor() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSimulating, setIsSimulating] = useState(false);
+  const [isRealMode, setIsRealMode] = useState(false);
   const [eventLog, setEventLog] = useState<EventLogItem[]>([]);
   const [clipboard, setClipboard] = useState<NodeItem | null>(null);
+  const [telemetryLog, setTelemetryLog] = useState<TelemetryLogItem[]>([]);
+
 
   const stageRef = useRef<Konva.Stage | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
@@ -315,6 +325,16 @@ export default function Editor() {
     return eventLog;
   }, [eventLog, selectedNodeId, selectedPipeIds]);
 
+  const visibleTelemetryLog = useMemo(() => {
+    if (selectedPipeIds.length > 0) return [];
+    if (selectedNodeId) {
+      return telemetryLog.filter((item) => item.nodeId === selectedNodeId);
+    }
+    return telemetryLog;
+  }, [telemetryLog, selectedNodeId, selectedPipeIds]);
+
+  useTelemetry(isRealMode, setData, setTelemetryLog);
+
   function getWorldPointer() {
     const stage = stageRef.current;
     if (!stage) return null;
@@ -371,7 +391,9 @@ export default function Editor() {
       setIsDrawingPipe(false);
       setDraftPipePoints(null);
       setIsSimulating(false);
+      setIsRealMode(false);
       setEventLog([]);
+      setTelemetryLog([]);
     } catch (e: unknown) {
       if (typeof e === "object" && e !== null && "response" in e) {
         const err = e as { response?: { status?: number } };
@@ -432,10 +454,12 @@ export default function Editor() {
       setSelectStart(null);
       setTool("select");
       setIsSimulating(false);
+      setIsRealMode(false);
       setEventLog([]);
+      setTelemetryLog([]);
       setError(null);
     } catch {
-      setError("Не удалось импортировать файл. Проверь JSON.");
+      setError("Не удалось импортировать файл. Проверьте JSON.");
     }
   }
 
@@ -500,7 +524,7 @@ export default function Editor() {
         y: 120,
         width: 140,
         height: 140,
-        name: "Ёмкость",
+        name: "Емкость",
         tag: "TK-101",
         currentValue: "",
         unit: "",
@@ -1361,14 +1385,14 @@ export default function Editor() {
         <button
           className="btn btn-primary"
           onClick={() => {
+            setIsRealMode(false);
             setEventLog(
               data.nodes.map((node) => ({
                 id: makeId(),
                 nodeId: node.id,
                 time: new Date().toLocaleTimeString(),
-                message: `${
-                  node.tag && node.tag.trim() !== "" ? node.tag : node.name
-                }: симуляция запущена`,
+                message: `${node.tag && node.tag.trim() !== "" ? node.tag : node.name
+                  }: симуляция запущена`,
                 level: "info" as const,
               }))
             );
@@ -1388,9 +1412,31 @@ export default function Editor() {
         </button>
 
         <button
+          className="btn btn-primary"
+          onClick={() => {
+            setIsSimulating(false);
+            setIsRealMode(true);
+          }}
+          disabled={isRealMode || loading}
+        >
+          Проверка оборудования
+        </button>
+
+        <button
           className="btn btn-secondary"
-          onClick={() => setEventLog([])}
-          disabled={eventLog.length === 0}
+          onClick={() => setIsRealMode(false)}
+          disabled={!isRealMode}
+        >
+          Остановка оборудования
+        </button>
+
+        <button
+          className="btn btn-secondary"
+          onClick={() => {
+            setEventLog([]);
+            setTelemetryLog([]);
+          }}
+          disabled={eventLog.length === 0 && telemetryLog.length === 0}
         >
           Очистить журнал
         </button>
@@ -1401,6 +1447,13 @@ export default function Editor() {
             style={{ color: isSimulating ? "#22c55e" : "#9ca3af" }}
           >
             {isSimulating ? "● Симуляция активна" : "● Симуляция остановлена"}
+          </div>
+
+          <div
+            className="editor-status"
+            style={{ color: isRealMode ? "#22c55e" : "#9ca3af" }}
+          >
+            {isRealMode ? "● Оборудование подключено" : "● Оборудование отключено"}
           </div>
 
           <button className="btn btn-primary" onClick={saveDiagram} disabled={saving || loading}>
@@ -1428,18 +1481,13 @@ export default function Editor() {
                 Добавить клапан
               </button>
               <button className="btn btn-secondary" onClick={() => addNode("tank")}>
-                Добавить ёмкость
+                Добавить емкость
               </button>
               <button className="btn btn-secondary" onClick={() => addNode("label")}>
                 Добавить текст
               </button>
             </div>
 
-            <div className="editor-hint">
-              Здесь будет библиотека графических элементов мнемосхемы.
-              <br />
-              Позже сюда можно добавить датчики, индикаторы, поля значений и аварийные лампы.
-            </div>
           </div>
 
           <div className="editor-canvas-wrap">
@@ -1684,11 +1732,11 @@ export default function Editor() {
                           pipes: prev.pipes.map((p) =>
                             selectedPipeIds.includes(p.id) && pipeDragGroupStartRef.current[p.id]
                               ? {
-                                  ...p,
-                                  points: pipeDragGroupStartRef.current[p.id].map((v, i) =>
-                                    i % 2 === 0 ? v + dx : v + dy
-                                  ),
-                                }
+                                ...p,
+                                points: pipeDragGroupStartRef.current[p.id].map((v, i) =>
+                                  i % 2 === 0 ? v + dx : v + dy
+                                ),
+                              }
                               : p
                           ),
                         }));
@@ -1767,7 +1815,7 @@ export default function Editor() {
             )}
 
             {selectedPipeIds.length === 0 && !selectedNode && (
-              <div className="editor-message-info">Выбери элемент или трубу.</div>
+              <div className="editor-message-info">Выберите элемент или трубу.</div>
             )}
 
             {selectedPipeIds.length === 0 && selectedNode && (
@@ -1782,7 +1830,7 @@ export default function Editor() {
                     <option value="equipment">Оборудование</option>
                     <option value="pump">Насос</option>
                     <option value="valve">Клапан</option>
-                    <option value="tank">Ёмкость</option>
+                    <option value="tank">Емкость</option>
                     <option value="label">Текст</option>
                   </select>
                 </div>
@@ -1874,28 +1922,12 @@ export default function Editor() {
 
             <div style={{ marginTop: 18 }}>
               <div className="editor-panel-title" style={{ marginBottom: 10 }}>
-                {selectedNode
-                  ? `Журнал: ${
-                      selectedNode.tag && selectedNode.tag.trim() !== ""
-                        ? selectedNode.tag
-                        : selectedNode.name
-                    }`
-                  : selectedPipeIds.length > 0
-                  ? "Журнал событий"
-                  : "Журнал событий"}
-              </div>
-
-              <div className="editor-label" style={{ color: "#9ca3af", marginBottom: 8 }}>
-                selectedNodeId: {selectedNodeId ?? "null"}
+                Журнал симуляции
               </div>
 
               {visibleEventLog.length === 0 ? (
                 <div className="editor-label" style={{ color: "#9ca3af" }}>
-                  {selectedNode
-                    ? "Для выбранного элемента пока не было изменений состояния."
-                    : selectedPipeIds.length > 0
-                    ? "Для трубы журнал не ведётся."
-                    : "Событий пока нет."}
+                  Событий симуляции пока нет.
                 </div>
               ) : (
                 <div className="editor-log-box">
@@ -1904,15 +1936,59 @@ export default function Editor() {
                       item.level === "alarm"
                         ? "#7f1d1d"
                         : item.level === "warning"
-                        ? "#78350f"
-                        : "#374151";
+                          ? "#78350f"
+                          : "#374151";
 
                     const border =
                       item.level === "alarm"
                         ? "#ef4444"
                         : item.level === "warning"
-                        ? "#f59e0b"
-                        : "#6b7280";
+                          ? "#f59e0b"
+                          : "#6b7280";
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="editor-log-item"
+                        style={{
+                          border: `1px solid ${border}`,
+                          background: bg,
+                        }}
+                      >
+                        <div className="editor-log-time">{item.time}</div>
+                        <div className="editor-log-text">{item.message}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div style={{ marginTop: 18 }}>
+              <div className="editor-panel-title" style={{ marginBottom: 10 }}>
+                Журнал реального оборудования
+              </div>
+
+              {visibleTelemetryLog.length === 0 ? (
+                <div className="editor-label" style={{ color: "#9ca3af" }}>
+                  Для реального оборудования обновлений пока нет.
+                </div>
+              ) : (
+                <div className="editor-log-box">
+                  {visibleTelemetryLog.map((item) => {
+                    const bg =
+                      item.level === "alarm"
+                        ? "#7f1d1d"
+                        : item.level === "warning"
+                          ? "#78350f"
+                          : "#1f2937";
+
+                    const border =
+                      item.level === "alarm"
+                        ? "#ef4444"
+                        : item.level === "warning"
+                          ? "#f59e0b"
+                          : "#6b7280";
 
                     return (
                       <div
